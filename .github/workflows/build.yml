@@ -25,7 +25,11 @@ jobs:
 
       - name: Install Android SDK packages
         run: |
-          yes | sdkmanager "platforms;android-34" "build-tools;34.0.0"
+          SDKMANAGER="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="/usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager"
+          fi
+          yes | "$SDKMANAGER" "platforms;android-34" "build-tools;34.0.0"
 
       - name: Create Android project
         run: |
