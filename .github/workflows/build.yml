@@ -1,15 +1,11 @@
-# Этот файл должен лежать в репозитории по пути  .github/workflows/build.yml
-# Файл MainActivity.java должен лежать в корне репозитория.
-# GitHub сам соберёт APK и выложит его в раздел Releases.
-
-name: APK
+name: Build Android APK
 
 on:
   push:
   workflow_dispatch:
 
 permissions:
-  contents: write   # чтобы выложить APK и один раз сохранить ключ подписи
+  contents: write
 
 concurrency:
   group: apk
@@ -20,29 +16,27 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ github.ref_name }}
+      - uses: actions/checkout@v4
 
-      - uses: actions/setup-java@v5
+      - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Создать Android-проект
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Create Android project
         run: |
           src=MainActivity.java
           if [ ! -f "$src" ]; then
-            src=$(find . -type f -name 'MainActivity*' -not -path './.git/*' | head -n 1)
-          fi
-          if [ -z "$src" ]; then
-            echo "::error::Нет файла MainActivity.java. Загрузи его в репозиторий."
+            echo "::error::MainActivity.java not found"
             exit 1
           fi
           mkdir -p project/app/src/main/java/com/example/aibrowser
           cp "$src" project/app/src/main/java/com/example/aibrowser/MainActivity.java
 
-          cat > project/settings.gradle <<'EOF'
+          cat > project/settings.gradle <<'GRADLE'
           pluginManagement {
               repositories {
                   google()
@@ -58,15 +52,15 @@ jobs:
           }
           rootProject.name = 'AIBrowser'
           include ':app'
-          EOF
+          GRADLE
 
-          cat > project/build.gradle <<'EOF'
+          cat > project/build.gradle <<'GRADLE'
           plugins {
               id 'com.android.application' version '8.7.3' apply false
           }
-          EOF
+          GRADLE
 
-          cat > project/app/build.gradle <<'EOF'
+          cat > project/app/build.gradle <<'GRADLE'
           plugins {
               id 'com.android.application'
           }
@@ -80,18 +74,15 @@ jobs:
                   versionCode Integer.parseInt(System.getenv('GITHUB_RUN_NUMBER') ?: '1')
                   versionName '1.0'
               }
-              signingConfigs {
-                  debug {
-                      storeFile file('../../debug.keystore')
-                      storePassword 'android'
-                      keyAlias 'androiddebugkey'
-                      keyPassword 'android'
+              buildTypes {
+                  release {
+                      signingConfig signingConfigs.debug
                   }
               }
           }
-          EOF
+          GRADLE
 
-          cat > project/app/src/main/AndroidManifest.xml <<'EOF'
+          cat > project/app/src/main/AndroidManifest.xml <<'XML'
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
               <uses-permission android:name="android.permission.INTERNET" />
@@ -112,35 +103,48 @@ jobs:
                   </activity>
               </application>
           </manifest>
-          EOF
+          XML
 
-      # Один и тот же ключ для всех сборок, чтобы новая версия ставилась поверх старой
-      - name: Ключ подписи
+      - name: Create signing key
         run: |
           if [ ! -f debug.keystore ]; then
             keytool -genkeypair -keystore debug.keystore -storetype pkcs12 \
               -storepass android -keypass android -alias androiddebugkey \
               -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=AI Browser"
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add -f debug.keystore
-            git commit -m "Ключ подписи APK"
-            git push || echo "::warning::Ключ не сохранился. Перед следующей установкой удали старое приложение."
           fi
 
-      - name: Собрать APK
+      - name: Build APK
         run: |
           curl -fsSL -o "$RUNNER_TEMP/gradle.zip" https://services.gradle.org/distributions/gradle-8.9-bin.zip
           unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
-          "$RUNNER_TEMP/gradle-8.9/bin/gradle" -p project assembleDebug
+          cp debug.keystore project/debug.keystore
+          cat >> project/app/build.gradle <<'GRADLE'
 
-      - name: Выложить APK в Releases
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          cp project/app/build/outputs/apk/debug/app-debug.apk AIBrowser.apk
-          gh release create "apk-${{ github.run_number }}.${{ github.run_attempt }}" AIBrowser.apk \
-            --title "AI Browser, сборка ${{ github.run_number }}" \
-            --notes "Скачай AIBrowser.apk и установи на телефон."
-defaults:
-  
+          android {
+              signingConfigs {
+                  debug {
+                      storeFile file('../debug.keystore')
+                      storePassword 'android'
+                      keyAlias 'androiddebugkey'
+                      keyPassword 'android'
+                  }
+              }
+              buildTypes {
+                  debug {
+                      signingConfig signingConfigs.debug
+                  }
+                  release {
+                      signingConfig signingConfigs.debug
+                  }
+              }
+          }
+          GRADLE
+          "$RUNNER_TEMP/gradle-8.9/bin/gradle" -p project assembleDebug assembleRelease
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: AI-Browser-APK
+          path: |
+            project/app/build/outputs/apk/debug/app-debug.apk
+            project/app/build/outputs/apk/release/app-release.apk
