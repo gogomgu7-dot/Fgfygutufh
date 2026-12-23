@@ -1,0 +1,146 @@
+# Этот файл должен лежать в репозитории по пути  .github/workflows/build.yml
+# Файл MainActivity.java должен лежать в корне репозитория.
+# GitHub сам соберёт APK и выложит его в раздел Releases.
+
+name: APK
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write   # чтобы выложить APK и один раз сохранить ключ подписи
+
+concurrency:
+  group: apk
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.ref_name }}
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Создать Android-проект
+        run: |
+          src=MainActivity.java
+          if [ ! -f "$src" ]; then
+            src=$(find . -type f -name 'MainActivity*' -not -path './.git/*' | head -n 1)
+          fi
+          if [ -z "$src" ]; then
+            echo "::error::Нет файла MainActivity.java. Загрузи его в репозиторий."
+            exit 1
+          fi
+          mkdir -p project/app/src/main/java/com/example/aibrowser
+          cp "$src" project/app/src/main/java/com/example/aibrowser/MainActivity.java
+
+          cat > project/settings.gradle <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = 'AIBrowser'
+          include ':app'
+          EOF
+
+          cat > project/build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application' version '8.7.3' apply false
+          }
+          EOF
+
+          cat > project/app/build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application'
+          }
+          android {
+              namespace 'com.example.aibrowser'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.example.aibrowser'
+                  minSdk 24
+                  targetSdk 34
+                  versionCode Integer.parseInt(System.getenv('GITHUB_RUN_NUMBER') ?: '1')
+                  versionName '1.0'
+              }
+              signingConfigs {
+                  debug {
+                      storeFile file('../../debug.keystore')
+                      storePassword 'android'
+                      keyAlias 'androiddebugkey'
+                      keyPassword 'android'
+                  }
+              }
+          }
+          EOF
+
+          cat > project/app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET" />
+              <application
+                  android:label="AI Browser"
+                  android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
+                  android:usesCleartextTraffic="true"
+                  android:enableOnBackInvokedCallback="false">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:windowSoftInputMode="adjustResize"
+                      android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|density">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+      # Один и тот же ключ для всех сборок, чтобы новая версия ставилась поверх старой
+      - name: Ключ подписи
+        run: |
+          if [ ! -f debug.keystore ]; then
+            keytool -genkeypair -keystore debug.keystore -storetype pkcs12 \
+              -storepass android -keypass android -alias androiddebugkey \
+              -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=AI Browser"
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -f debug.keystore
+            git commit -m "Ключ подписи APK"
+            git push || echo "::warning::Ключ не сохранился. Перед следующей установкой удали старое приложение."
+          fi
+
+      - name: Собрать APK
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/gradle.zip" https://services.gradle.org/distributions/gradle-8.9-bin.zip
+          unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
+          "$RUNNER_TEMP/gradle-8.9/bin/gradle" -p project assembleDebug
+
+      - name: Выложить APK в Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp project/app/build/outputs/apk/debug/app-debug.apk AIBrowser.apk
+          gh release create "apk-${{ github.run_number }}.${{ github.run_attempt }}" AIBrowser.apk \
+            --title "AI Browser, сборка ${{ github.run_number }}" \
+            --notes "Скачай AIBrowser.apk и установи на телефон."
+defaults:
+  
